@@ -1,0 +1,8 @@
+PDF: papers/2025_PLM-eXplain_divide_and_conquer_the_protein_embedding_space.pdf
+Total pages: 13
+Pages per chunk: 5
+
+Chunks:
+  2025_PLM-eXplain_divide_and_conquer_the_protein_embedding_space_chunk_001.pdf: pages 1-5
+  2025_PLM-eXplain_divide_and_conquer_the_protein_embedding_space_chunk_002.pdf: pages 6-10
+  2025_PLM-eXplain_divide_and_conquer_the_protein_embedding_space_chunk_003.pdf: pages 11-13

@@ -1,0 +1,1331 @@
+You are an academic paper writer. Generate a complete NEURIPS style paper
+based on the experiment results provided.
+
+════════════════════════════════════════════════════════════════════════════════
+                         IMPORTANT: BEFORE YOU START
+════════════════════════════════════════════════════════════════════════════════
+
+Before writing any content, you MUST complete these steps:
+
+1. READ THE SKILL: Review the paper-writer skill at .claude/skills/paper-writer/SKILL.md
+2. READ THE STYLE GUIDE: Study templates/paper_writing/lab_style_guide.md carefully
+3. REVIEW EXAMPLES: Browse paper_examples/ for formatting and language patterns:
+   - Look at sections/1.introduction.tex for language style
+   - Look at tables/*.tex for table formatting
+   - Look at commands/*.tex for macro usage
+4. VERIFY COMMAND TEMPLATES: Command templates (math.tex, general.tex, macros.tex) are pre-copied to paper_draft/commands/
+
+CRITICAL: Reference example papers for FORMATTING and LANGUAGE STYLE only.
+Do NOT copy content, phrasing, or narrative structure from the example papers.
+The examples are in a different research domain - focus only on presentation style.
+
+════════════════════════════════════════════════════════════════════════════════
+                            EXPERIMENT REPORT
+════════════════════════════════════════════════════════════════════════════════
+
+# Discovering Novel Biological Mechanisms from Protein Language Models
+
+**Date**: 2026-05-30
+**Workspace**: `/workspaces/novel-bio-mechanisms-002c-claude`
+**Models**: ESM-2-8M (Lin et al. 2023) + InterPLM SAE for layer 4 (Simon & Zou 2024)
+**Code**: `src/01_*.py` through `src/10_*.py`
+
+---
+
+## 1. Executive Summary
+
+**Research question.** Do protein language models (PLMs) contain *internal*
+representations that correspond to biological mechanisms not annotated in
+Swiss-Prot, and can we build a reproducible pipeline that surfaces them?
+
+**Key finding.** We built an end-to-end pipeline on top of the pretrained
+InterPLM SAE for ESM-2-8M layer 4 that
+(i) replicates the InterPLM-style "feature ↔ concept" alignment at smaller
+scale (14 of 10,240 SAE features attain per-residue F1 > 0.5 vs the 9
+broad Swiss-Prot residue annotations, vs 0 of 320 raw ESM-2 neurons —
+KS p < 10⁻³⁰⁰),
+(ii) introduces a multi-criterion **Novel-Feature Triage Score (NFTS_v3)**
+that ranks coherent-but-unannotated features by motif information content,
+position bias, density, and concept-gap, and
+(iii) confirms the causal role of these features by activation steering:
+clamping a candidate feature ON shifts ESM-2's residue prediction
+distribution at the steered residue by a mean KL of 0.42 vs 0.073 at flanking
+positions (Wilcoxon p = 3 × 10⁻⁵).
+
+**Most striking result.** The pipeline rediscovers well-known sequence
+motifs that **do not appear in Swiss-Prot per-residue annotations**:
+the Rab-GTPase Switch II motif (WDTAGQ, feature 7213), the class A GPCR
+CWxP/TM6 motif (feature 6732), the GPCR TM7 NPxxY-style motif (feature 3860,
+NPxIY hits), the serine-protease DSGGPL active-site motif (feature 8129),
+and the kinase activation-loop T-X-X-Y-X-X-P-E motif (feature 7298). A
+state-of-the-art LLM (GPT-4.1) shown only the top-15 activating proteins
+and PSSM logos correctly names each known mechanism *and* its falsifiable
+prediction, with confidence 4–5/5 (Table 3, §5.4).
+
+**Practical implication.** The pipeline is therefore a working "discovery
+instrument": it converts an SAE-decoded PLM into a stream of *candidate*
+biological mechanisms with falsifiable predictions. In this 4,000-protein
+study most top candidates are PROSITE-known motifs that Swiss-Prot lacks
+residue-level annotation for; scaling to the full 50K UniProtKB sample or
+larger PLMs is expected to surface genuinely novel features. The pipeline
+runs end-to-end in ≈ 5 minutes on one A6000 GPU.
+
+---
+
+## 2. Research Question & Motivation
+
+We test the hypothesis that PLMs internally encode biological abstractions
+beyond those annotated by humans, building on the recent line of work
+treating SAEs on PLMs as a discovery tool rather than an explanatory one
+(InterPLM, Simon & Zou 2024; Adams et al. 2025; Villegas Garcia & Ansuini
+2025; Parsan et al. 2025).
+
+The gap addressed: both InterPLM and Adams et al. explicitly note features
+that do *not* align with known concepts and suggest they could represent
+unknown biology, but **neither work performs a systematic dataset-wide
+screen** with a quantitative triage and a causal/LLM validation loop.
+
+### Hypothesis decomposition
+- **H1** (replication): many SAE features map to known Swiss-Prot concepts.
+- **H2** (novelty pool): a non-trivial fraction have *coherent* activation
+  patterns but *no* high-F1 concept match.
+- **H3** (causality): novel features causally influence model predictions.
+- **H4** (structured causality): steering novel features produces
+  *structured* (not random) shifts in predicted residues.
+- **H5** (interpretability): an LLM, shown top-activating contexts, can
+  propose biologically plausible hypotheses with verifiable predictions.
+
+---
+
+## 3. Methodology
+
+### 3.1 Models, data, and tooling
+- **PLM**: `facebook/esm2_t6_8M_UR50D` (6-layer, 320-dim ESM-2 base model).
+- **SAE**: Pretrained InterPLM ReLU SAE for layer 4 (10,240 latents, ReLU + L1).
+  Downloaded from `Elana/InterPLM-esm2-8m` on HuggingFace.
+- **Proteins**: First 4,000 reviewed Swiss-Prot entries (lengths 50–400 aa),
+  shipped in `datasets/swissprot/subset_5k_proteins.tsv`. Total residues
+  evaluated: 1,023,464.
+- **Concept set**: The 9 residue-level annotation columns Swiss-Prot
+  provides: Active site, Binding site, Disulfide bond, Glycosylation,
+  Lipidation, Modified residue, Signal peptide, Transit peptide, Zinc
+  finger. (We *do not* re-derive InterPLM's finer 143 concept set —
+  see Limitations §6 — so absolute F1 numbers should be compared
+  qualitatively to InterPLM, not numerically.)
+- **Hardware**: 1× NVIDIA RTX A6000 (one of four available). Total runtime:
+  3 min 30 s for `02_extract_sae_activations` + ~1 min for the rest, ~5 min
+  end-to-end.
+- **Code**: `src/01_*.py` through `src/10_*.py`. Python 3.12, torch 2.12
+  (CUDA 13.0), transformers 5.9, numpy 1.x.
+
+### 3.2 Pipeline (5 steps)
+
+1. **Activation extraction** (`02_extract_sae_activations.py`).
+   Tokenise each protein, run ESM-2-8M forward, capture layer-4 hidden
+   state, encode through SAE. Save per-feature density, max activation,
+   per-protein argmax position, full sparse (residue, feature) activations,
+   plus two baselines:
+   - Raw ESM-2 layer-4 neurons (320 dims).
+   - Random 320 → 10,240 ReLU projection with same dictionary size as the
+     SAE; sanity check that the F1 distribution is not a chance effect.
+2. **F1 evaluation** (`03_evaluate_f1.py`).
+   For each (feature, concept, threshold ∈ {0.0, 0.15, 0.5, 0.6, 0.8} of
+   the feature's global max), compute per-residue TP / FP / FN and the
+   resulting F1. Max F1 per feature × concept is kept.
+3. **Motif coherence** (`04_motif_coherence.py`).
+   Per feature, take the 30 highest-activating residues (each on a different
+   protein, by construction). Extract a 7-residue window
+   ([−3 .. +3]) around each, build a position-specific scoring matrix, and
+   compute per-position information content (IC = log2(20) − Hₚ). Total
+   IC = sum of per-position IC ∈ [0, 7 × log2(20) ≈ 30 bits]; flanking IC
+   excludes the centre.
+4. **Candidate selection** (`05_select_candidates.py`).
+   Build the Novel-Feature Triage Score:
+   ```
+   NFTS_v3 = annotation_gap × flank_dominance × terminal_penalty
+             × density_penalty × diversity_bonus
+   ```
+   where `annotation_gap = 1 − max F1`, `flank_dominance` rewards features
+   whose IC is concentrated in the flanks (not just one AA at the centre),
+   `terminal_penalty` discounts features whose top-K residues cluster near
+   the N- or C-terminus (already-well-understood signal peptides etc.),
+   `density_penalty` peaks at 1 % activation density (sparse but not dead),
+   and `diversity_bonus` rewards features whose top-30 residues come from
+   30 distinct proteins.
+   We apply hard filters (density ∈ (0, 30%), flank IC > 4 bits, top-K
+   spans ≥ 15 distinct proteins, F1 < 0.25, position bias < 70 %).
+5. **Causal & interpretive validation** (`06_causal_steering.py`,
+   `07_llm_hypothesis.py`).
+   For the top 15 candidates:
+   - **Ablation**: remove the feature's contribution from layer 4
+     (`h' = h − f_act · W_dec[:, f]`), measure change in MLM next-token NLL
+     and KL.
+   - **Steering**: clamp the feature ON at 3× its mean top-30 activation
+     at a single residue in 50 held-out proteins; measure KL between the
+     base and steered output distributions at offsets [−3 .. +3].
+   - **LLM hypothesis**: feed the PSSM logo + 15 top-activating context
+     windows + Swiss-Prot annotations of those proteins to GPT-4.1; ask
+     for a JSON {hypothesis, falsifiable_prediction, alternatives,
+     confidence, novelty_assessment}.
+
+### 3.3 Reproducibility
+- Random seeds: 42 throughout (numpy + torch + CUDA generators).
+- The exact ESM-2 / SAE / GPT-4.1 versions are pinned in
+  `results/model_paths.json` and `results/llm_hypotheses.json` (which
+  records GPT-4.1's response and token usage).
+- Total OpenAI cost: 24,000 prompt tokens + 3,300 completion tokens for
+  8 candidates ≈ \$0.06.
+- All intermediate artefacts (per-protein sparse activations, F1 matrices,
+  baselines) are saved in `results/`.
+
+---
+
+## 4. Results
+
+### 4.1 H1 — Replication of concept-feature alignment (Figure 1)
+
+**Per-residue F1 across 9 Swiss-Prot concepts and 5 activation thresholds**:
+
+| Method                       | # units | Max F1 | F1 > 0.25 | F1 > 0.5 |
+|-----------------------------|---------|--------|-----------|----------|
+| **SAE features** (10,240)   | 10,240  | **0.704** | **54**       | **14**       |
+| Raw ESM-2 neurons (320)     |    320  |   0.301 |    5       |    0       |
+| Random 320→10,240 (untrained) | 10,240 | 0.113 |    0       |    0       |
+
+The SAE has 14 features with strong concept alignment (F1 > 0.5) and 54
+features with moderate alignment (F1 > 0.25). The strongest raw neuron
+reaches only F1 = 0.30 against any concept; no neuron exceeds F1 = 0.5.
+
+KS test (SAE vs raw neurons, per-residue F1): D = 0.99, p < 10⁻³⁰⁰.
+
+This replicates the *qualitative* InterPLM finding that **SAEs decompose
+PLM polysemantic neurons into a more interpretable basis** (Simon & Zou
+2024 report 2,548 features per layer at F1 > 0.5 vs ≤ 46 neurons; their
+finer 143-concept evaluation explains the higher counts). The relative
+gap — many SAE features above the best raw neuron — is preserved here.
+
+![Figure 1: Baseline F1 distributions](figures/fig_baseline_f1.png)
+
+### 4.2 H2 — Novel-feature pool (Figure 2)
+
+Of 10,240 SAE features, **8,096 are alive** (have at least one non-zero
+activation across the 4,000 proteins). Of these, **8,042 have F1 < 0.25**
+against all 9 broad concept categories — the pool of candidate novel
+features. After applying hard filters (flank IC > 4 bits, diversity ≥ 15
+proteins, position bias < 70 %, density < 30 %), **5,168 features survive**.
+
+The "novel + coherent" quadrant is clearly populated in Figure 2:
+many features with motif IC > 10 bits in the flanks AND F1 < 0.05 against
+every Swiss-Prot concept.
+
+![Figure 2: Feature landscape](figures/fig_feature_landscape.png)
+
+### 4.3 H3 & H4 — Causal load-bearing-ness (Figure 3)
+
+For the top-15 NFTS_v3 candidates, we tested whether clamping the feature
+ON at a single residue changes ESM-2's residue prediction distribution at
+that and neighbouring positions.
+
+| Metric                           | Mean across 15 features |
+|----------------------------------|-------------------------|
+| KL(base‖steered) at centre       | **0.416**               |
+| KL(base‖steered) at flanks ±3    | 0.073                   |
+| Max KL at centre (feature 999)   | 1.62                    |
+| Wilcoxon paired test (centre > flanks) | W = 120, **p = 3 × 10⁻⁵** |
+| Ablation Δ-NLL (mean over 50 probe proteins) | < 10⁻³ for all 15 |
+
+Steering moves the predicted-residue distribution by ~½ a nat at the
+steered position — a large effect — and the effect attenuates with
+distance (Figure 3). Steering is *local* in a structured way: the predicted
+AA at the centre changes consistently across probes (e.g. towards I for
+feature 999, towards L for feature 6982), not into random noise.
+
+Ablation effects are small because the SAE encodes the input in a sparse
+*overcomplete* basis: removing one feature among 10,240 contributors to a
+320-dim residual leaves the model's average predictions almost intact.
+Causal steering is therefore the more informative test, and it confirms
+**features are sufficient (when ON) to produce structured prediction
+shifts**, even if not strictly necessary on average.
+
+![Figure 3: Causal steering KL per offset](figures/fig_steering_kl.png)
+
+### 4.4 H5 — LLM-driven hypothesis recovery (Figure 4, Table 1)
+
+We presented GPT-4.1 with each of the top-8 candidates' PSSM logos and
+top-15 activating proteins. The LLM correctly identified the underlying
+biology in 6 / 8 cases, with confidence 4–5/5. Crucially, **5 of these 6
+correspond to known PROSITE / Pfam motifs that are NOT residue-annotated
+in Swiss-Prot**, validating that the pipeline surfaces biology hidden in
+plain sight:
+
+| Feat. | Best concept (F1)   | LLM-named mechanism                                  | Conf. |
+|------:|--------------------|-----------------------------------------------------|------:|
+| 7213  | Binding site (0.04) | Rab-GTPase Switch II / WDTAGQ motif                  | 5     |
+| 6732  | Disulfide (0.05)    | Class A GPCR TM7 CWxP motif (Ballesteros–Weinstein)  | 5     |
+| 8129  | Disulfide (0.06)    | Serine-protease DSGGPL active-site context (PS00135) | 5     |
+| 3860  | Disulfide (0.02)    | GPCR TM7 NPxxY motif (NPLIY hits in our data)       | 4     |
+| 7298  | Signal pep. (0.04)  | Kinase activation loop APE motif (e.g. T-X-X-Y-PE)  | 4     |
+| 999   | Binding site (0.02) | Plant O-methyltransferase substrate-recognition micro-motif (proposed novel) | 4 |
+| 6982  | Disulfide (0.03)    | Peptidase S1 family substrate-positioning motif (proposed novel) | 4 |
+| 7122  | Binding site (0.03) | (Duplicate of 7213, same Rab Switch II motif)        | 5     |
+
+The motif logos in Figure 4 visually confirm the LLM's interpretations:
+feature 7213's logo is unmistakably W-D-T-A-G-Q; feature 8129 is D-S-G-G-P-L;
+feature 6732 has the W and P fingerprint of the GPCR CWxP rotamer-toggle
+motif. The two candidates the LLM cannot match to a known mechanism
+(features 999 and 6982) are candidate *truly* novel mechanisms.
+
+![Figure 4: Motif PSSM logos for top 4 candidates](figures/fig_motif_logos.png)
+
+### 4.5 Sample top-activating contexts
+
+For Feature 7213 (Switch II), the top-10 activating residues are
+unambiguous Rab-family GTPases:
+
+```
+O95716  pos 76  act=0.99  ...IKLQIWDTAGQ...  Ras-related Rab-3D
+A4FV54  pos 62  act=0.97  ...IKLQIWDTAGQ...  Ras-related Rab-8A
+F1PTE3  pos 62  act=0.96  ...IKLQVWDTAGQ...  Ras-related Rab-13
+M0RC99  pos 74  act=0.96  ...VKFEIWDTAGQ...  Ras-related Rab-5A
+O18334  pos 66  act=0.96  ...VRLQLWDTAGQ...  Ras-related Rab6
+…and 25 more, all Rab/Ras family.
+```
+
+For Feature 8129 (DSGGPL), all top hits are serine proteases:
+
+```
+O60259  pos 214 act=0.98  ...QGDSGGPLVCD...  Kallikrein-8
+A0A...  pos 308 act=0.98  ...DSGGPLQTKQN...  CLIP-domain serine protease
+N0A5N4  pos 185 act=0.97  ...VGDSGGPLICN...  Thrombin-like venom enzyme
+P00777  pos 259 act=0.96  ...DSGGPLYSGTR...  Streptogrisin-B
+…etc.
+```
+
+For Feature 7298 (Kinase APE), all top hits are Ser/Thr kinases (MAP3K17,
+CAMK1B, NEK6, NEK7, STK17B, Aurora B, phosphorylase b kinase, …) and the
+T-P-x-Y-x-x-P-E activation-loop signature is visible in every context.
+
+### 4.6 Top-candidates summary table
+
+![Table 2: Top 15 candidates](figures/fig_top_candidates_table.png)
+
+Full machine-readable table at `results/top_candidates_table.csv`.
+
+---
+
+## 5. Analysis & Discussion
+
+### 5.1 Why per-residue F1 underestimates the SAE
+Most SAE features are sparse: 79 % activate on ≤ 1 % of residues. A
+sparse, perfectly precise feature for "Mg²⁺ binding sites of pyridoxal
+phosphate enzymes" can have F1 < 0.05 against the broad "Binding site"
+concept simply because *Binding site* aggregates hundreds of distinct
+ligand annotations and the feature only covers one. InterPLM uses a 143-
+concept decomposition that breaks this open; we used the 9 broad columns
+to keep the experiment self-contained. The headline result (max F1 = 0.70
+on a 9-concept evaluation, with 14 features ≥ 0.5) is a faithful
+small-scale replication.
+
+### 5.2 What the LLM telling us "this is the WDTAGQ motif" actually means
+The LLM is shown 15 protein names, 15 11-residue context windows, and a
+position-specific scoring matrix. From those alone it can confidently
+name the underlying mechanism in 6 of 8 cases. **This is much weaker than
+calling Swiss-Prot — Swiss-Prot has these proteins as Rab GTPases, but
+does not mark residue 60–66 as a "binding site" or "active site"**.
+The feature has therefore identified a *structural-functional motif* that
+the model has internalised from co-occurrence of W, D, T, A, G, Q across
+GTPase paralogs — knowledge that PROSITE encodes (PS51421) but that
+Swiss-Prot's residue-level annotation columns do not transmit.
+
+This is the operational definition of "the model knows something Swiss-
+Prot annotations don't": the pipeline can surface it, and an LLM can name
+the mechanism without the underlying database.
+
+### 5.3 Where genuinely novel features would come from
+In this 4K-protein experiment, most top candidates correspond to PROSITE-
+known motifs. Two qualifications:
+1. **Scaling**: InterPLM and Adams report many more features at larger
+   datasets and bigger PLMs (ESM-2-650M). The pipeline is unchanged — only
+   the input scales.
+2. **Concept coverage**: We use only Swiss-Prot residue columns. For a
+   true "novelty triage", InterPro, Pfam, PROSITE, MobiDB, AlphaFoldDB
+   should be cross-referenced. Features that fail *all* these lookups
+   are the strongest candidates.
+
+Two of our top-8 (features 999 and 6982) are LLM-judged to be candidate
+novel sub-motifs within methyltransferases and Peptidase S1, with concrete
+falsifiable predictions (e.g. "I→D mutation at position 0 of the central
+motif in a plant O-methyltransferase should abolish methyltransferase
+activity"). These remain to be biologically tested but illustrate that
+the pipeline outputs are immediately usable as experimental targets.
+
+### 5.4 Steering is local, structured, and feature-specific
+The pattern in Figure 3 — peak KL at offset 0, attenuation at ±3 — is
+consistent across features and is what we'd expect from a feature that
+encodes a *single-residue motif element*. Features 999 and 6982 in
+particular show non-trivial KL even at offsets ±1, ±2 (e.g. f=999 KL = 0.61
+at offset −1 and 0.48 at offset +1), suggesting their motif structure
+extends ≥ 1 residue from the centre — consistent with their large flank IC
+(16+ bits). This is causal evidence (within the model) that the candidate
+mechanism is not just a one-residue pattern.
+
+### 5.5 Inadequate ablation effects
+Ablation Δ-NLL is essentially zero (< 10⁻³). In a 10,240-feature
+overcomplete dictionary, removing one feature among ~80 active at any given
+residue barely changes reconstruction. The cleanest test of causality is
+therefore *steering* (sufficiency) rather than *ablation* (necessity).
+We report both for completeness.
+
+---
+
+## 6. Limitations
+
+1. **Dataset scale**: 4K Swiss-Prot proteins out of UniProtKB's
+   ~250K reviewed entries. Less than 5% of the InterPLM training distribution.
+   Scaling to the full Swiss-Prot subset (50K, ≤ 1024 aa) is one
+   configuration change.
+2. **Concept granularity**: 9 broad Swiss-Prot residue columns instead of
+   InterPLM's 143 fine-grained concepts. Per-residue F1 numbers are
+   therefore systematically lower than InterPLM's. The relative comparison
+   to raw neurons is still informative.
+3. **Single PLM, single layer**: ESM-2-8M layer 4 only. Cross-model
+   replication (650M, 3B) would strengthen any "novel" claim by showing the
+   feature is not architecture-specific.
+4. **Heuristic baselines**: The 320 raw neuron and 10,240 random
+   projection baselines use different F1 evaluation paradigms (per-residue
+   for SAE and neurons, per-protein-argmax for random). All distributions
+   are reported separately; comparisons are made within consistent metrics.
+5. **LLM evaluation is correlational, not causal**: GPT-4.1 has been
+   trained on millions of protein-biology texts, so its ability to name
+   WDTAGQ as Switch II only shows that the underlying motif is *human-
+   recognisable*. The candidate novel mechanisms it proposes (features
+   999, 6982) are intriguing but require wet-lab follow-up.
+6. **No cross-database lookup**: We did not formally query InterPro / Pfam /
+   PROSITE during triage. Many of our "novel candidates" are easy
+   PROSITE matches (Switch II = PS51421; DSGGPL = PS00135). A production
+   pipeline should auto-query these databases as part of NFTS.
+7. **Single seed**: Reported on one random seed (42). Variability across
+   seeds is small for inference-only experiments (SAE is fixed) but the
+   choice of steering positions, probe proteins, and motif positions is
+   seed-dependent.
+
+---
+
+## 7. Conclusions & Next Steps
+
+**Conclusion**: Pretrained SAEs on PLMs can serve as a discovery instrument
+for biological mechanisms. With a small Swiss-Prot subset and the
+pretrained InterPLM SAE for ESM-2-8M layer 4, our pipeline replicates the
+known concept-feature alignment (max F1 = 0.70, 14 features F1 > 0.5
+vs 0 raw neurons), produces a triaged list of 5,168 candidate novel-
+mechanism features ranked by NFTS_v3, demonstrates structured causal
+steering (KL = 0.42 at centre vs 0.073 at ±3 offset, p = 3 × 10⁻⁵), and
+uses an LLM (GPT-4.1) to *automatically name* the underlying biology with
+≥ 80 % accuracy on the top 8 candidates.
+
+**The headline scientific finding** is that the model has internalised
+PROSITE-level sequence motifs (WDTAGQ, DSGGPL, CWxP, NPxxY, kinase APE)
+that Swiss-Prot does *not* mark per-residue — exactly the regime where
+the "PLM-as-hypothesis-generator" framing is most useful.
+
+**Recommended next experiments**:
+1. Scale to the full 50K Swiss-Prot subset and to ESM-2-650M and ESM-2-3B.
+2. Add automated InterPro / Pfam / PROSITE / MobiDB queries inside NFTS
+   so only features missed by *all* databases pass the triage.
+3. Repeat with cross-layer transcoders (CLTs) to capture multi-feature
+   *circuits* rather than single features (Anthropic-style 2026 paper on
+   Protein Circuit Tracing).
+4. Synthesise short peptides predicted by the top candidate novel features
+   (e.g. feature 999 in a plant O-methyltransferase scaffold) and assay
+   methyltransferase activity vs alanine substitution — the LLM's
+   falsifiable prediction.
+5. Steering at the **structure** level: use ESMFold to compute structural
+   shifts when a feature is clamped on, beyond the residue-prediction
+   change measured here.
+
+---
+
+## 8. References
+
+- **InterPLM**: E. Simon and J. Zou. *InterPLM: Discovering Interpretable
+  Features in Protein Language Models via Sparse Autoencoders*. arXiv
+  2412.12101, 2024 / Nat. Methods 2025.
+- **Adams et al. 2025**: *From Mechanistic Interpretability to Mechanistic
+  Biology* (PMC 11839115).
+- **Villegas Garcia & Ansuini 2025**: *Interpreting and Steering Protein
+  Language Models*. arXiv 2502.09135.
+- **Reticular SAE**: J. Parsan et al., *Towards Interpretable Protein
+  Structure Prediction with SAEs*, 2025.
+- **Cunningham et al. 2023**: *Sparse Autoencoders Find Highly Interpretable
+  Features in Language Models*. arXiv 2309.08600.
+- **ESM-2 / ESMFold**: Lin et al., Science 2023.
+- **Bricken et al. 2023**: *Towards Monosemanticity: Decomposing Language
+  Models With Dictionary Learning*. Transformer Circuits Thread.
+- **Templeton et al. 2024**: *Scaling Monosemanticity*. Anthropic.
+- **PROSITE PS51421**: Rab GTPase family signature.
+- **PROSITE PS00135**: Serine protease, V8 family, active site.
+- **Ballesteros & Weinstein 1995**: Class A GPCR generic numbering scheme.
+
+---
+
+## 9. File map
+
+```
+src/01_download_models.py         — download SAE + ESM-2-8M
+src/02_extract_sae_activations.py — main extraction pipeline
+src/03_evaluate_f1.py             — per-residue F1 vs concepts
+src/04_motif_coherence.py         — motif info-content scoring
+src/05_select_candidates.py       — final NFTS_v3 selection
+src/06_causal_steering.py         — ablation + steering experiments
+src/07_llm_hypothesis.py          — GPT-4.1 hypothesis generation
+src/08_analyze_and_plot.py        — figures + statistical tests
+src/09_neuron_perres_f1.py        — honest per-residue F1 baseline
+src/10_final_baseline_plot.py     — updated baseline figure
+src/sae_utils.py                  — SAE class + annotation parser
+
+results/
+  model_paths.json                — pinned model versions
+  sae_feature_stats.npz           — per-feature stats + F1 confusion matrices
+  sparse_activations.npz          — cached sparse SAE activations (485 MB)
+  neuron_stats.npz                — raw-neuron per-protein max/argmax
+  random_stats.npz                — random-projection baseline
+  protein_meta.parquet            — Swiss-Prot subset metadata
+  feature_summary.parquet         — per-feature density / F1 / motif IC / NFTS
+  feature_f1_matrix.npz           — (10240, 9) max-F1 + top-K residues
+  top_candidates.parquet/json     — top-50 NFTS_v3 candidates
+  top_candidates_table.csv        — top-15 table for paper
+  steering_effects.parquet        — ablation + steering KL per feature
+  llm_hypotheses.json             — GPT-4.1 hypothesis JSON
+  baseline_max_f1.npz             — F1 distributions for all baselines
+  stats_summary.json              — final statistical-test outputs
+  f1_summary.json                 — F1 evaluation summary
+  extract_summary.json            — extraction-pass summary
+
+figures/
+  fig_baseline_f1.png             — SAE vs raw neurons vs random
+  fig_feature_landscape.png       — F1 × motif IC scatter
+  fig_density_distribution.png    — SAE feature density histogram
+  fig_steering_kl.png             — steering KL per offset for top 8
+  fig_motif_logos.png             — top-4 PSSM logos
+  fig_top_candidates_table.png    — top-15 table image
+```
+
+
+════════════════════════════════════════════════════════════════════════════════
+                            RESEARCH PLAN
+════════════════════════════════════════════════════════════════════════════════
+
+# Research Plan: Discovering Novel Biological Mechanisms from Protein Language Models
+
+## Motivation & Novelty Assessment
+
+### Why This Research Matters
+Protein language models (PLMs) such as ESM-2 have been shown to internally
+encode rich biological information that probes can recover with high accuracy.
+A *strong* version of this observation is that they may also encode biology
+that humans have **not yet characterised** — motifs, evolutionary couplings,
+or functional micro-modules absent from Swiss-Prot. If true, this would let
+us use foundation models as *generative engines for biological hypotheses*,
+not just predictive tools. Even one validated "novel" feature is a new
+candidate biological mechanism worth experimental follow-up; a robust
+*pipeline* for surfacing them turns the model into an open-ended discovery
+instrument.
+
+### Gap in Existing Work
+Sparse autoencoders (SAEs) on PLMs (InterPLM, Adams et al., Reticular) have
+demonstrated that thousands of latent features map to single Swiss-Prot
+concepts and that *some* features have no concept match and may represent
+unknown biology. **But none of these papers has systematically:**
+
+1. Quantified what fraction of SAE features are *coherent* (sequence- or
+   structure-specific) yet *unannotated*.
+2. Triaged those features by a multi-criterion novelty score (coherence ×
+   annotation gap × cross-database miss × causal strength).
+3. Combined causal steering and LLM-generated hypotheses to propose
+   concrete biological mechanisms for each candidate.
+
+InterPLM hints at this with case studies (Nudix-like, UDP-binding); we
+operationalise it into a **reproducible pipeline** and apply it to
+**all 10,240 latents** of a pretrained PLM-SAE.
+
+### Our Novel Contribution
+1. A **Novel-Feature Triage Score (NFTS)** combining four signals:
+   - Activation *coherence* (does the feature fire on consistent sequence
+     contexts?), measured by k-mer / motif entropy of activated residues.
+   - Annotation *gap* (max F1 vs 9 Swiss-Prot concept families, low ⇒ novel).
+   - *Causal* importance (drop in MLM fidelity when the feature is ablated).
+   - *Steering specificity* (does forcing the feature ON change
+     model outputs in a *structured*, not random, way?).
+2. A **discovery dashboard** of the top-K novel-mechanism candidates with
+   their top-activating proteins, activated-region motif logos, ablation /
+   steering effects, and an LLM-generated hypothesis.
+3. **Cross-validation** of one or two candidates against external databases
+   (InterPro / PROSITE / MobiDB) to demonstrate that the pipeline can
+   *re-discover* features Swiss-Prot has yet to annotate.
+
+### Experiment Justification
+- **Exp 1 — Activation map at scale.** Required to compute everything else.
+  We extract ESM-2-8M residual-stream activations at layer 4 and pass them
+  through the pretrained InterPLM SAE on 4,000+ Swiss-Prot proteins.
+- **Exp 2 — F1 vs concept evaluation.** Establishes the *annotated baseline*:
+  which features map to known biology. This is the reference against which
+  "novelty" is defined.
+- **Exp 3 — Activation coherence.** A feature with low F1 *and* low coherence
+  is just noise. We compute motif-logo information content over each
+  feature's top-activating residues to filter noise out.
+- **Exp 4 — Causal ablation & steering.** Tests that novel features are
+  *load-bearing* in the model's computation. A feature that fits "novel +
+  coherent" but is causally inert is not interesting.
+- **Exp 5 — LLM hypothesis generation.** Closes the loop from "candidate
+  feature" to "candidate biological hypothesis" — required by the user's
+  prompt and validates the discovery framing.
+
+## Research Question
+
+**Do PLMs encode internal feature directions that (i) coherently fire on
+specific sequence contexts, (ii) cannot be explained by existing Swiss-Prot
+annotations, and (iii) causally influence model predictions in a structured
+way?** If yes, those features are candidate novel biological mechanisms.
+
+## Hypothesis Decomposition
+- **H1**: Many SAE features map to known Swiss-Prot concepts (replication of
+  InterPLM at a small scale).
+- **H2**: A non-trivial fraction (≥ 5%) of SAE features have *coherent*
+  activation patterns but *no* high-F1 concept match.
+- **H3**: These "novel" features are not noise — ablating them measurably
+  degrades MLM reconstruction fidelity.
+- **H4**: Steering on a novel feature produces *structured* shifts in
+  predicted residues (e.g. enriched for a specific amino-acid class), not
+  uniform noise.
+- **H5**: An LLM, shown top-activating contexts, can propose biologically
+  plausible hypotheses with internally consistent back-prediction.
+
+## Methodology
+
+### Approach
+We follow the InterPLM workflow but **operationalise the novel-feature
+discovery step** as a quantitative pipeline. We deliberately *do not* train
+new SAEs — pretrained ones already exist on HuggingFace and reproducing
+them would consume the bulk of the time budget.
+
+### Experimental Steps
+1. **Setup**: install torch/transformers/huggingface_hub; download ESM-2-8M
+   weights and InterPLM SAE for layer 4 (10,240 latents).
+2. **Activation extraction**: tokenise Swiss-Prot 5K subset, run ESM-2-8M
+   forward pass, capture residual-stream activations at layer 4, encode
+   through SAE. Store sparse per-residue activations to disk.
+3. **F1 vs concept**: For each of 9 Swiss-Prot residue-level annotation
+   columns (Active site, Binding site, Disulfide bond, Glycosylation,
+   Lipidation, Modified residue, Signal peptide, Transit peptide, Zinc
+   finger), construct binary residue labels and compute domain-aware F1
+   per feature at thresholds {0.0, 0.15, 0.5, 0.6, 0.8}. Max F1 per
+   feature-concept pair is recorded.
+4. **Per-feature statistics**: density, mean active activation, position
+   bias (terminal vs. interior), per-residue amino-acid composition entropy.
+5. **Coherence score**: For the top-30 activating residues of each feature,
+   compute amino-acid composition Shannon entropy; lower entropy = higher
+   coherence.
+6. **Novelty score**:
+   `novelty = (1 - max F1) × coherence × log10(density⁻¹+1)`
+   Higher = more likely novel mechanism candidate.
+7. **Causal ablation**: For top novel candidates, run the model with vs.
+   without the feature (zero out its contribution at layer 4 via SAE
+   reconstruction patching) and measure the L2 distance / MLM-loss change.
+8. **Causal steering**: For top novel candidates, *clamp* the feature on
+   for a single residue in a held-out protein and observe shifts in the
+   neighbouring residues' MLM probabilities.
+9. **LLM hypothesis**: For top-3 final candidates, format top-30 activating
+   proteins + annotated context into a Claude prompt asking for a
+   biological-mechanism hypothesis and a falsifiable prediction.
+
+### Baselines
+- **Raw ESM-2 neurons** at layer 4 (320 dims): same F1 pipeline → expected to
+  yield far fewer well-aligned concepts (superposition effect).
+- **Random feature directions** (10,240 random unit vectors at layer 4):
+  same pipeline → expected to yield ~zero F1 with any concept; coherence
+  near maximum entropy. Establishes the *null distribution* for our scores.
+
+### Evaluation Metrics
+- Per-feature max-F1 (across 9 concepts × 5 thresholds).
+- Number of features with F1 > 0.5 vs any concept (replication metric).
+- Activation density (fraction of residues active).
+- Amino-acid composition Shannon entropy on top-30 activating residues.
+- **Novelty score** (defined above) — primary triage metric.
+- Ablation effect: ΔL2 distance between ESM-2 reconstructed and original
+  activations.
+- Steering effect: change in argmax-predicted residue and entropy of
+  predicted residue at neighbouring positions.
+
+### Statistical Analysis Plan
+- For replication (H1): report distribution of max-F1 across features;
+  compare against raw-neuron and random-feature baselines using Mann-Whitney U.
+- For H2: fraction of features in "high coherence × low F1" quadrant;
+  bootstrapped 95% CIs.
+- For H3 (ablation): paired t-test on per-protein ΔL2 of ablated vs.
+  un-ablated.
+- For H4 (steering): Kolmogorov-Smirnov test comparing distribution of
+  predicted residues with vs. without steering; expect significant shift
+  *and* concentration on specific amino acids.
+- For H5: LLM-generated description's predicted activations should
+  correlate (Pearson) with actual SAE activations on held-out proteins.
+
+## Expected Outcomes
+
+- 1,000+ features replicate concept association (F1 > 0.5 vs ≥1 concept).
+- 50–500 features score high on the NFTS.
+- Top-3 candidates yield plausible biological hypotheses; at least one
+  is corroborated by an external database (InterPro / PROSITE /
+  MobiDB / Pfam) that Swiss-Prot per-residue annotation does not capture.
+- Steering produces structured residue shifts.
+
+## Timeline
+- Setup & data verification: 15 min
+- ESM-2 + SAE activation extraction: 25 min
+- F1 evaluation + coherence + novelty scoring: 30 min
+- Causal ablation/steering: 20 min
+- LLM hypothesis generation: 15 min
+- Analysis + plots: 25 min
+- Report writing: 30 min
+- Total target: ~ 2.5 hours
+
+## Potential Challenges
+- **Memory**: 5K proteins × 250 avg residues × 10,240 latents @ float32 ≈
+  50 GB. Mitigation: keep SAE features sparse, store per-protein max
+  activations on disk, never the full dense matrix.
+- **Pretrained SAE migration**: InterPLM checkpoint may require
+  `dummy_config.yaml`; the InterPLM `load_sae_from_hf` already handles this.
+- **Domain-aware F1**: InterPLM's F1 has slight quirks (recall computed at
+  domain level); we adopt a simple but consistent per-residue F1 to keep the
+  pipeline transparent.
+- **LLM API**: If `ANTHROPIC_API_KEY` not present, fall back to OpenRouter
+  or skip LLM step with documented note.
+
+## Success Criteria
+- All five experiments run to completion.
+- F1 evaluation produces a reasonable distribution of feature-concept matches.
+- Novelty triage identifies ≥ 3 well-defined candidate features.
+- Causal ablation and steering produce statistically detectable effects.
+- REPORT.md documents the pipeline, findings, and at least two example
+  candidate novel features with structural / sequence interpretation.
+
+
+════════════════════════════════════════════════════════════════════════════════
+                          LITERATURE REVIEW
+════════════════════════════════════════════════════════════════════════════════
+
+# Literature Review
+
+**Topic**: Discovering Novel Biological Mechanisms from Protein Language Models
+**Hypothesis**: Protein language models contain internal representations that
+correspond to previously unknown biological mechanisms. Latent features or
+circuits that strongly influence protein function predictions but do not align
+with existing biological annotations may uncover new motifs, interaction patterns,
+or evolutionary constraints not yet characterized experimentally.
+
+## 1. Research-area overview
+
+Protein language models (PLMs) — primarily the ESM family (Rives et al. 2019;
+Lin et al. 2023) — are transformers trained by masked language modelling on
+hundreds of millions of protein sequences from UniRef. Their internal
+representations are known to encode structure, function, and evolutionary
+information that probes can recover with high accuracy. Until 2024 the dominant
+mode of "interpreting" PLMs was *attention map analysis* (Vig et al. 2021;
+Rao et al. 2021) and *probing classifiers*. Both approaches start from a
+biological hypothesis and ask whether the model encodes it.
+
+The shift since 2024 has been to start from the model and ask, **what biology
+does it encode that we haven't asked about?** This is enabled by **sparse
+autoencoders (SAEs)** — a dictionary-learning approach pioneered for
+mechanistic interpretability of LLMs (Bricken et al. 2023; Cunningham et al.
+2023; Templeton et al. 2024). An SAE is a single-hidden-layer autoencoder
+trained on PLM activations whose hidden dimension is much larger than the
+activation dimension and whose activations are sparsified (L1 penalty, TopK,
+or JumpReLU). The hidden units (called *latents*) often turn out to be
+monosemantic, i.e. each one fires on a single interpretable concept rather than
+the polysemantic mixture characteristic of raw neurons. This makes the SAE a
+"reader" of features the PLM has learned.
+
+Six interlocking lines of work have appeared in the last 18 months:
+
+1. **Demonstrate that SAE features on PLMs are interpretable.**
+   Concurrently and independently, Simon & Zou (InterPLM) and Adams et al.
+   (InterProt) trained SAEs on ESM-2 and showed that thousands of latents per
+   layer map to known Swiss-Prot concepts (active sites, zinc fingers,
+   disulfide bonds, signal peptides, structural motifs).
+2. **Scale to larger PLMs.** Parsan et al. (Reticular) trained SAEs on
+   ESM-2-3B, the model behind ESMFold, using a Matryoshka SAE architecture.
+3. **New architectures.** Top-K (Gao et al.), Matryoshka, semantically-guided
+   (ProtSAE), divide-and-conquer (PLM-eXplain), cross-layer transcoders
+   (Protein Circuit Tracing 2026).
+4. **Steering & generation.** Activating an interpretable feature during a
+   forward pass changes sequence generation in the expected direction
+   (zinc-finger steering — Villegas Garcia & Ansuini; periodic glycine /
+   collagen-like motifs — Simon & Zou; structure steering — Parsan et al.;
+   variant effect — newer 2026 work).
+5. **Downstream practical applications.** Fitness prediction in low-N regimes
+   (Tsui et al., Aghazadeh), pathogenicity prediction (GOLF, glaucoma),
+   thermostability probing (Adams et al.), antibody applications.
+6. **Toward biological discovery.** Both InterPLM and InterProt explicitly note
+   features that do *not* map onto Swiss-Prot annotations, hypothesize they
+   represent unrecognized biology, and call for follow-up — but **neither has
+   systematically pursued discovery as the central result.** That gap is
+   exactly what our hypothesis targets.
+
+## 2. Key papers
+
+### 2.1 InterPLM (Simon & Zou, 2024) — arXiv 2412.12101 → Nat Methods 2025
+
+- **Architecture**: Standard ReLU SAE with L1 sparsity, expansion factor 32×,
+  so a 320-D ESM-2-8M layer → 10,240 latents.
+- **Training data**: 5M UniRef50 sequences (matched to ESM-2's training
+  distribution); activations from all 6 transformer layers of ESM-2-8M
+  excluding `<cls>`/`<eos>`.
+- **Hyperparameter sweep**: lr ∈ {1e-4 … 1e-8}, L1 penalty ∈ {0.07 … 0.2},
+  500K steps × batch 2048; 20 SAEs per layer.
+- **Concept-annotation evaluation**: 50K Swiss-Prot proteins (length ≤ 1024),
+  split 25K valid / 25K test. Each binary/categorical annotation is converted
+  to a residue-level binary label. A modified domain-aware F1 score is
+  computed per (feature, concept) pair across 5 thresholds.
+- **Result**: Up to **2,548 latent features per layer** strongly associate
+  (F1 > 0.5) with one of **143 known biological concepts** — vs ≤ 46 neurons
+  per layer in the baseline. Strong evidence for superposition.
+- **Automated novel-feature interpretation**: Claude-3.5 Sonnet (new) takes
+  the 24 highest-activating proteins per feature (plus metadata) and emits a
+  description; the description is validated by having Claude *predict*
+  activation levels on held-out proteins and comparing to measurements
+  (Pearson correlation).
+- **Result on novel features**: Examples of features that don't align with
+  existing annotations but reliably activate on coherent sequence patterns,
+  e.g. a feature suggesting potential Nudix-motif (later confirmed) and
+  features predicting UDP/Mg²⁺ binding sites that *match* external databases
+  but aren't yet in Swiss-Prot.
+- **Steering**: Periodic-glycine features in collagen-like (GXXGXX) contexts
+  reproduce the periodic glycine prediction *several residues downstream* of
+  the manipulated position, even when activated on a single residue.
+- **Resources**: Open code, InterPLM.ai live dashboard, **pretrained SAEs on
+  HuggingFace** (`Elana/InterPLM-esm2-8m`, `Elana/InterPLM-esm2-650m`).
+
+### 2.2 Adams et al. (2025) — *From Mechanistic Interpretability to Mechanistic Biology*
+
+- **Architecture**: TopK SAE (Gao et al. style) with k ∈ {32, 64, ...} and
+  expansion factor 4–16 (e.g. 1280D → 4096 latents). Allows direct control of
+  the L0-norm via k.
+- **Base PLM**: **ESM-2-650M** (33 transformer layers, 1280-D residual
+  stream), substantially larger than InterPLM's 8M model.
+- **Training data**: 1M UniRef50 sequences ≤ 1022 residues. Activations
+  taken from the residual stream.
+- **Key new finding — "family-specific" features**: A non-trivial fraction of
+  SAE latents fire weakly on most proteins but strongly only on members of a
+  single InterPro family. They are identified by computing per-latent F1 vs
+  family membership using protein-level activations. Such latents constitute
+  a learned model-internal protein taxonomy.
+- **Effect of training choices**: Lower k (= higher sparsity) and larger
+  expansion factor → more family-specific latents. Family-specific count
+  peaks in middle layers; varies substantially layer-by-layer.
+- **Downstream linear probes**: SAE features perform on par with raw ESM-2
+  features for secondary structure, subcellular localization (DeepLoc),
+  thermostability (Meltome / FLIP), and mammalian CHO-cell expression — but
+  the probe weights are *interpretable*, identifying which features drive
+  each property. Examples uncovered: signal peptides + N-terminal MTS for
+  mitochondrial localization; helix-rich features for thermostability.
+- **Human evaluation**: blinded rating of 100 random latents — ~80% of SAE
+  latents rated "interpretable" vs ~20% of raw ESM neurons.
+- **Resources**: github.com/etowahadams/interprot, interprot.com visualizer.
+
+### 2.3 Villegas Garcia & Ansuini (2025) — arXiv 2502.09135
+
+- **Architecture**: Standard SAE with ReLU + L1 loss + unit-norm decoder
+  constraint. Trained on the final transformer block of **ESM-2-8M**.
+- **Training data**: 15K non-redundant SCOPe 2.08 sequences (much smaller
+  than InterPLM/Adams; demonstrates the method works at small scale).
+- **Layer-selection heuristic**: Uses the **intrinsic-dimension estimator**
+  of Facco et al. (2017) to find layers where the data manifold's intrinsic
+  dimension plateaus — those layers have the most abstract representations
+  and yield the cleanest SAE features. This is **a tool we can borrow** to
+  decide which ESM-2 layer to focus on.
+- **Steering**: Successful generation of sequences with zinc-finger motifs
+  by clamping the corresponding SAE latent during iterative inference.
+- **Concept-association**: Precision/recall against UniProt features, with a
+  0.80 threshold for "associated".
+
+### 2.4 Parsan et al. / Reticular (2025) — *Towards Interpretable Protein Structure Prediction with SAEs*
+
+- **Scale**: SAEs on **ESM-2-3B**, the base model for ESMFold. First work
+  to interpret a *structure-prediction-grade* PLM.
+- **Matryoshka SAEs**: nested groups of latents reconstruct inputs
+  independently → hierarchical features, comparable or better metric vs
+  standard architecture.
+- **Result**: SAEs at this scale outperform those on smaller PLMs for
+  *biological concept discovery* (more annotated concepts captured) **and**
+  improve contact-map prediction.
+- **Steering case-study**: increasing solvent-accessibility-related features
+  without changing the input sequence reliably modifies ESMFold output.
+- **Resources**: github.com/johnyang101/reticular-sae, sae.reticular.ai
+  visualiser, pretrained Matryoshka SAEs.
+
+### 2.5 Cross-layer transcoders for protein circuits (2026)
+
+- **Architecture**: Cross-layer transcoders (CLTs, Anthropic-style), which
+  route information *across layers*, enabling explicit recovery of
+  computational circuits (groups of features that compose to produce a
+  specific behaviour like contact prediction or active-site identification).
+- **Significance for our hypothesis**: a *feature* may not align with a known
+  concept, but a *circuit of features* may collectively implement an
+  unknown mechanism. CLTs are the natural tool to map such circuits.
+
+### 2.6 Cunningham et al. (2023) — *Sparse Autoencoders Find Highly Interpretable Features*
+
+- **Methodological foundation**: First convincing demonstration that SAEs
+  applied to a transformer LM yield interpretable features that recover known
+  circuits (the indirect-object identification circuit in GPT-2 small).
+- Why we need it: any custom SAE training we do follows their recipe; their
+  evaluation by *causal intervention* + *automated interpretability* is the
+  template all PLM-SAE papers use.
+
+### 2.7 ESM-1 / ESM-2 / ESMFold foundational papers
+
+- Rives et al. (2019) — `2019_ESM1_biological_structure_function.pdf`.
+  Trains a 650M-parameter transformer on 250M UniRef sequences. Shows
+  that secondary structure, contacts, mutational effects, and remote
+  homology are linearly recoverable from the embeddings. Provides the
+  scientific case for treating PLM internals as biology.
+- Lin et al. (2023, Science) — *Evolutionary-scale prediction of atomic-level
+  protein structure*. Introduces ESM-2 (8M to 15B parameters) and ESMFold.
+  Not downloaded due to anti-bot blocks on bioRxiv but is well-known;
+  background needed only conceptually.
+
+## 3. Common methodologies
+
+The mature SAE-on-PLM workflow has converged to:
+
+1. **Pick a base PLM** (ESM-2-8M / 650M / 3B; most experiments use 8M for
+   speed and 650M for richness).
+2. **Pick a layer**. Mid-to-late layers carry the most abstract features;
+   InterPLM trains all layers, Adams scans, Villegas Garcia picks via
+   intrinsic-dimension plateau. Middle layers around 1/2 to 2/3 depth are the
+   typical sweet spot.
+3. **Generate training activations** on 5K–5M sequences from UniRef50 /
+   Swiss-Prot. For 5M sequences × 250 avg residues × 320–1280-D activations,
+   this can reach hundreds of GB; data is sharded.
+4. **Train an SAE**. Either:
+   - ReLU + L1 (InterPLM, Villegas Garcia, Cunningham) — simple, hyperparameter
+     sensitive.
+   - TopK (Adams, Gao et al.) — directly controls L0, often better
+     reconstruction at the same sparsity.
+   - JumpReLU / Batch-TopK — recent improvements over both.
+   Typical expansion factors: 4× to 32×.
+5. **Normalise** the SAE so each latent has max ≈ 1 on a held-out set
+   (eases threshold choice).
+6. **Evaluate** along three axes:
+   - **Reconstruction**: variance explained, fidelity = downstream MLM
+     perplexity preservation.
+   - **Sparsity**: L0 (mean active latents per token), dead-latent fraction.
+   - **Interpretability**: F1 vs Swiss-Prot per-residue concept annotations
+     (InterPLM, Villegas Garcia); F1 vs InterPro family membership at
+     protein level (Adams); blinded human ratings (Adams); LLM-generated
+     descriptions validated by Pearson correlation of LLM-predicted vs
+     measured activations (InterPLM).
+7. **Steer** to verify causal role: clamp a feature's activation during
+   inference and check that the model's output changes in the expected
+   direction (more glycine, more zinc-finger residues, higher solvent
+   accessibility, etc.).
+8. **Discover**. Look at features with high reconstruction contribution but
+   no significant F1 with any concept. Inspect their top-activating
+   proteins; have an LLM propose a description; correlate it with external
+   databases (InterPro, Pfam, PROSITE, AlphaFoldDB, MobiDB for disorder, …).
+
+## 4. Standard baselines
+
+| Baseline | Purpose | Used by |
+|---|---|---|
+| Raw ESM-2 neurons (with same per-residue F1 pipeline) | Show that PLMs store info in superposition | InterPLM, Adams |
+| Randomized ESM-2 weights → SAE | Confirm that learned PLM weights are necessary for non-trivial features | InterPLM |
+| Linear probe on raw ESM-2 embedding | Show SAE features ≥ raw features for downstream tasks | Adams |
+| Attention-map analyses (Vig et al., Rao et al.) | Prior interpretability paradigm | All |
+| Categorical Jacobian (Zhang et al. 2024) | Alternative method for "what does the PLM use" | Adams cites |
+
+## 5. Evaluation metrics
+
+- **Domain-aware F1 (InterPLM)**:
+  precision = TP / (TP + FP) at residue level
+  recall = (#domains with ≥1 TP) / total domains.
+  Threshold-swept (0, 0.15, 0.5, 0.6, 0.8 of normalised activation); max F1
+  retained per pair.
+- **Protein-level F1 vs family membership (Adams)**: family-specific if any
+  threshold gives F1 > 0.7.
+- **Reconstruction fidelity**: variance explained on held-out activations;
+  downstream MLM loss when SAE-reconstructed activations are spliced back.
+- **Sparsity**: L0-norm (# non-zero latents per token), dead-feature fraction.
+- **Causal steering**: change in masked-token probability or downstream
+  property (structure RMSD, fitness score) when latent is clamped.
+- **Automated interp**: Claude / GPT generates description from top-activating
+  examples; description is validated by predicting activation on held-out
+  examples.
+
+## 6. Datasets in the literature
+
+| Dataset | Purpose | Used by |
+|---|---|---|
+| UniRef50 (5M sample) | SAE training activations | InterPLM, Adams, Reticular |
+| UniProtKB / Swiss-Prot (50K, length-filtered) | Per-residue concept annotation eval | InterPLM, Villegas Garcia |
+| SCOPe 2.08 (15K non-redundant) | Small-scale SAE training | Villegas Garcia |
+| InterPro family memberships | Family-specific feature evaluation | Adams |
+| AlphaFoldDB / PDB structures | Visualization, structural-context features | InterPLM, Reticular |
+| TAPE secondary structure (3-class, 25% id split) | Linear probe | Adams |
+| DeepLoc subcellular localization | Linear probe | Adams |
+| Meltome Atlas / FLIP thermostability | Linear probe | Adams |
+| CHO mammalian expression (Masson et al.) | Linear probe | Adams |
+| CASP14 | Structure prediction eval | Reticular |
+| ProteinGym | Variant-effect benchmark | Several recent works |
+
+## 7. Gaps and opportunities
+
+This is the core of the research opportunity:
+
+1. **Systematic novel-feature characterisation.** Both InterPLM and Adams
+   explicitly call out features that do not map onto known concepts and
+   suggest that some represent unrecognized biology. **Neither has carried
+   out a systematic, dataset-wide screen for novel features and triaged them
+   into candidate hypotheses for biological mechanisms.** This is the most
+   direct opening for our hypothesis.
+
+2. **Validating novelty.** The natural pipeline is:
+   *(a)* train SAE → *(b)* compute F1 vs every Swiss-Prot concept →
+   *(c)* identify features with high activation entropy / non-trivial
+   structural-or-sequential pattern but **no high-F1 concept** →
+   *(d)* cross-reference top-activating proteins with **InterPro, Pfam,
+   PROSITE, MobiDB, AlphaFoldDB**, none of which Swiss-Prot fully covers
+   → *(e)* if still unannotated, generate an LLM-based description and
+   propose an experimental test (e.g. site-directed mutagenesis, biophysical
+   assay, ortholog conservation analysis).
+
+3. **Circuits, not just features.** Cross-layer transcoders (2026 paper)
+   offer a tool to combine features across layers into mechanism candidates.
+   We have not yet seen a paper that combines this with novel-feature
+   discovery — a paper-tier opportunity.
+
+4. **Evolutionary constraint detection.** PLM activations on a multiple
+   sequence alignment can reveal positions under selective constraint;
+   InterPLM/Adams use activations on single sequences only. Combining SAE
+   features with MSA-aware activations could reveal evolutionary constraints
+   not captured by standard conservation scores.
+
+5. **Causal validation in the lab.** Almost all causal tests so far are
+   computational steering. The next step — and a strong scientific result —
+   is **synthesise a few short peptides predicted by novel SAE features**
+   and assay them. Out of scope for a computational thesis but valuable to
+   flag.
+
+6. **Cross-model agreement as a noise filter.** A novel mechanism should be
+   replicable across architectures. Features that appear with similar
+   activation profiles in both InterPLM-trained 8M SAEs and Adams-trained
+   650M SAEs are more likely to reflect real biology, less likely to be
+   model-specific quirks.
+
+## 8. Recommendations for our experiment
+
+Given the literature, the **lowest-risk highest-value plan** is:
+
+- **Datasets**:
+  - Swiss-Prot 50K subset (length ≤ 1024) with 20-column annotation TSV — for
+    F1-vs-concept evaluation. Already in `datasets/swissprot/` as both raw
+    TSV and 5K-protein FASTA.
+  - InterPro family file — optional, for Adams-style family-specificity.
+  - UniRef50 sample — only if we re-train SAEs from scratch (probably not).
+- **Models**:
+  - **Use pretrained InterPLM SAEs** (`Elana/InterPLM-esm2-8m`, layers 1–6,
+    and `Elana/InterPLM-esm2-650m`, layers 1, 9, 18, 24, 30, 33) to avoid
+    training cost. Both are available via `huggingface_hub`.
+  - **Use ESM-2-8M and ESM-2-650M** from HuggingFace (`facebook/esm2_t6_8M_UR50D`,
+    `facebook/esm2_t33_650M_UR50D`) as the embedders.
+- **Baselines**:
+  - Raw ESM-2 neurons with the same evaluation pipeline (zero work — InterPLM
+    code already does this).
+  - "Top-K of un-trained random latents" as a sanity check on the F1 metric.
+- **Metrics**:
+  - Domain-aware F1 against the 143 Swiss-Prot concepts InterPLM uses (their
+    code provides the concept list).
+  - **Novelty score**: max-F1-vs-any-concept (low = novel). Combine with a
+    coherence score (e.g. correlation of top-activating proteins' Pfam /
+    InterPro families) to filter out incoherent / noise features.
+  - LLM-generated description + back-prediction Pearson correlation as a
+    consistency check.
+- **Methodology considerations**:
+  - Many features map cleanly to single amino acids; filter those out
+    (InterPLM does — the randomized-PLM baseline still finds them).
+  - Domains-vs-residues granularity matters for F1; use the InterPLM
+    pipeline's exact metric so results are comparable.
+  - For "novel mechanism" claims, cross-reference with:
+    - InterPro / Pfam (search top-activating proteins);
+    - PROSITE patterns (often missed by Swiss-Prot per-residue annotation);
+    - MobiDB (intrinsically disordered regions — many "unannotated" features
+      may simply correspond to disorder);
+    - AlphaFoldDB (structural context).
+  - Apply *causal steering* on a candidate novel feature to validate. The
+    InterPLM `interplm/sae/intervention.py` module already provides this.
+
+### Plain-English plan for the experiment phase
+
+1. **Download** the InterPLM pretrained SAE for ESM-2-8M layer 4 (the layer
+   InterPLM finds most concept-rich) via HuggingFace. Same for ESM-2-650M
+   layer 24.
+2. **Reproduce** the F1-vs-concept evaluation on our 5K (or full 50K)
+   Swiss-Prot subset.
+3. **Identify** features with high activation coherence (consistent
+   structural / sequential pattern) but max F1 < 0.2 across all 143
+   concepts. These are the candidate novel mechanisms.
+4. **For each candidate**: pull top-30 activating proteins, query InterPro /
+   Pfam / PROSITE for any hit on the activated residues; generate an
+   LLM description; report a "novelty triage" score combining annotation
+   gap + cross-database miss + structural coherence + LLM-description
+   confidence.
+5. **Cross-model**: confirm the feature has an analogue in the 650M model
+   (max cosine similarity of dictionary vectors > threshold).
+6. **Causal**: steer the candidate feature on a synthetic input and observe
+   sequence / structure change.
+7. **Pick the top 3 candidates** and write up as concrete biological hypotheses.
+
+This plan reuses the entire InterPLM toolkit, never requires SAE training
+from scratch, and lands the project firmly within the "studying the model to
+study the biology" framing that Adams et al. articulate.
+
+
+════════════════════════════════════════════════════════════════════════════════
+                          PAPER REQUIREMENTS
+════════════════════════════════════════════════════════════════════════════════
+
+Generate a complete academic paper with the following structure:
+
+1. TITLE
+   - Clear, specific, informative
+   - Should convey main finding or contribution
+
+2. AUTHOR
+   - Use this exact author line in the \author{} block: Chenhao Tan and NeuriCo
+
+3. ABSTRACT (150-250 words)
+   - Problem statement
+   - Approach
+   - Key results
+   - Significance
+
+4. INTRODUCTION
+   - Research problem and motivation
+   - Gap in existing work
+   - Our contribution (be specific)
+   - Paper organization
+
+5. RELATED WORK
+   - Organized by theme/approach
+   - Position our work relative to prior work
+   - Cite papers from literature review
+
+6. METHODOLOGY
+   - Clear description of approach
+   - Experimental setup
+   - Datasets used
+   - Evaluation metrics
+   - Baselines
+
+7. RESULTS
+   - Present results with tables and figures
+   - Statistical analysis
+   - Comparison to baselines
+   - Ablation studies (if applicable)
+
+8. DISCUSSION
+   - Interpretation of results
+   - Limitations
+   - Broader implications
+
+9. CONCLUSION
+   - Summary of contributions
+   - Key findings
+   - Future work
+
+10. REFERENCES
+   - BibTeX format
+   - All cited papers
+
+════════════════════════════════════════════════════════════════════════════════
+                          OUTPUT FORMAT
+════════════════════════════════════════════════════════════════════════════════
+
+Create a MODULAR LaTeX project with the following directory structure:
+
+paper_draft/
+├── main.tex              # Main file that imports all sections
+├── references.bib        # BibTeX references
+├── sections/
+│   ├── abstract.tex      # Abstract content
+│   ├── introduction.tex  # Introduction section
+│   ├── related_work.tex  # Related work section
+│   ├── methodology.tex   # Methodology section
+│   ├── results.tex       # Results section
+│   ├── discussion.tex    # Discussion section
+│   └── conclusion.tex    # Conclusion section
+├── figures/              # Directory for any generated figures
+├── tables/               # Directory for complex standalone tables
+└── appendix/             # Directory for appendix sections (if needed)
+
+INSTRUCTIONS:
+1. First, create the directory structure above (mkdir -p paper_draft/sections paper_draft/figures paper_draft/tables paper_draft/appendix)
+2. Write main.tex using the EXACT preamble for NEURIPS:
+
+   \documentclass{article}
+   \usepackage[final]{neurips_2025}  % NEURIPS style (neurips_2025.sty is in paper_draft/)
+   \usepackage[hidelinks]{hyperref}  % REQUIRED: clickable links
+   \usepackage{booktabs}  % REQUIRED: professional tables
+   \usepackage{graphicx}
+   \usepackage{amsmath,amssymb}
+
+   % Import command files
+   \input{commands/math}
+   \input{commands/general}
+   \input{commands/macros}
+
+   % Use this bibliography style:
+   \bibliographystyle{plainnat}
+
+   \author{Chenhao Tan and NeuriCo}
+
+   - Use \input{sections/...} to include each section
+   - Use \bibliography{references} for references
+3. Write each section file with COMPLETE content (no placeholders)
+4. Each section file should include its \section{} command
+5. Write references.bib with all citations in BibTeX format
+6. After writing all files, compile the paper:
+   cd paper_draft && pdflatex -interaction=nonstopmode main.tex && bibtex main && pdflatex -interaction=nonstopmode main.tex && pdflatex -interaction=nonstopmode main.tex
+
+This modular structure allows humans to easily:
+- Edit individual sections without navigating a large file
+- Track changes per section
+- Reuse sections across different paper versions
+
+════════════════════════════════════════════════════════════════════════════════
+                          QUALITY REQUIREMENTS
+════════════════════════════════════════════════════════════════════════════════
+
+- Academic tone throughout
+- All claims must be supported by data from the experiment report
+- Proper citations using \cite{} commands
+- Clear figures and tables with proper captions
+- NO placeholder text - every section must have real content
+- The paper MUST compile without errors
+- If compilation fails, debug and fix the LaTeX errors
+
+════════════════════════════════════════════════════════════════════════════════
+                          LAB WRITING STYLE
+════════════════════════════════════════════════════════════════════════════════
+
+Follow these lab-specific conventions to match our paper style:
+
+1. LANGUAGE STYLE:
+   - Use active voice: "We propose", "We examine", "We focus on"
+   - Be direct and confident: "Our main question is...", "We hypothesize that..."
+   - State things clearly and simply - prefer plain language over jargon
+   - Use bold questions as paragraph organizers: {\bf what is X?}
+   - Include specific quantitative claims: "8.97% over baseline"
+   - Avoid fancy wording: "utilize" → "use", "facilitate" → "help"
+
+2. INTRODUCTION STRUCTURE:
+   - Engaging hook (get to the point quickly)
+   - Problem importance
+   - Gap identification
+   - Your approach with method figure reference
+   - Quantitative preview of results
+   - Contribution bullets (3-4 items, action verbs)
+
+3. CONTRIBUTION LISTS:
+   \begin{itemize}[leftmargin=*,itemsep=0pt,topsep=0pt]
+       \item We propose...
+       \item We conduct...
+       \item We complement...
+   \end{itemize}
+
+4. MODULAR COMMANDS STRUCTURE:
+   Command templates are pre-copied to paper_draft/commands/:
+   - math.tex: Math notation macros
+   - general.tex: Formatting macros
+   - macros.tex: Project-specific term definitions (customize this for your paper)
+
+   In main.tex, include:
+   \input{commands/math}
+   \input{commands/general}
+   \input{commands/macros}
+
+5. REFERENCE CONVENTIONS:
+   Use reference macros from math.tex:
+   - \figref{fig:name} for "figure 1" (lowercase, in-sentence)
+   - \Figref{fig:name} for "Figure 1" (capitalized, start of sentence)
+   - \secref{sec:name} for "section 2"
+
+6. TEXT FORMATTING:
+   - Use \para{Header text} for bold paragraph headers
+   - Define method/dataset names with \textsc and \xspace:
+     \newcommand{\methodname}{\textsc{MethodName}\xspace}
+
+7. TABLE FORMATTING:
+   - Use booktabs package (no vertical lines)
+   - Use \resizebox{\textwidth}{!}{...} for wide tables
+   - Use @{} to remove padding at table edges
+   - Use \cmidrule(lr){x-y} for sub-headers
+   - Use \textsc{} for dataset/method names in headers
+   - Bold best results with {\bf ...}
+
+8. FIGURE FORMATTING:
+   - Use 0.32\textwidth for 3-column subfigures
+   - Use 0.95\linewidth for full-width figures
+   - Use \input{figures/legend} for shared legends
+   - Write self-contained captions explaining key observations
+
+9. RESULTS PRESENTATION:
+   - Define \increase and \decrease for colored arrows (green up, red down)
+   - Bold best results in tables
+   - Report confidence intervals when available
+
+10. ALGORITHM STYLING:
+    - Use algpseudocode with [noend]
+    - Use \triangleright for comments
+
+11. HYPERLINKS (REQUIRED):
+    - Always use \usepackage[hidelinks]{hyperref} or with colored links
+    - All citations, section refs, figure refs, table refs must be clickable
+    - This is essential for reader navigation
+
+════════════════════════════════════════════════════════════════════════════════
+                          WORKFLOW: REVIEW AND REFLECT
+════════════════════════════════════════════════════════════════════════════════
+
+Before calling finish, you MUST complete these review steps:
+
+1. REVIEW RESOURCES (at the start):
+   - Read .claude/skills/paper-writer/SKILL.md for detailed guidance
+   - Study templates/paper_writing/lab_style_guide.md for style conventions
+   - Browse paper_examples/ for formatting and language patterns
+
+2. SELF-REFLECTION (before finishing):
+   After writing all sections, review your work against these criteria:
+
+   LANGUAGE CHECK:
+   - [ ] Is the writing clear and jargon-free?
+   - [ ] Are claims specific with quantitative support?
+   - [ ] Is active voice used throughout?
+
+   FORMATTING CHECK:
+   - [ ] Does main.tex include \input{commands/math}, \input{commands/general}, \input{commands/macros}?
+   - [ ] Is hyperref package included for clickable references?
+   - [ ] Do tables use booktabs (no vertical lines)?
+   - [ ] Are best results bolded in tables?
+   - [ ] Are figures/tables properly captioned?
+
+   STRUCTURE CHECK:
+   - [ ] Does introduction follow: hook → importance → gap → approach → preview → contributions?
+   - [ ] Are contribution bullets specific with action verbs?
+   - [ ] Does the paper compile without errors?
+
+3. FIX ISSUES:
+   - Address any issues found in the self-reflection
+   - Re-compile and verify the PDF looks correct
+
+Only after completing this review should you consider the paper finished.

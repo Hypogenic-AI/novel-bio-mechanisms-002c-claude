@@ -1,0 +1,6 @@
+{
+  "sae_layer4_normalized_path": "/home/neurico/.cache/huggingface/hub/models--Elana--InterPLM-esm2-8m/snapshots/81d2429cd9dae7175f1dcd8b4c649a20cdc06c8c/layer_4/ae_normalized.pt",
+  "sae_layer4_unnormalized_path": "/home/neurico/.cache/huggingface/hub/models--Elana--InterPLM-esm2-8m/snapshots/81d2429cd9dae7175f1dcd8b4c649a20cdc06c8c/layer_4/ae_unnormalized.pt",
+  "esm2_8m_path": "/home/neurico/.cache/huggingface/hub/models--facebook--esm2_t6_8M_UR50D/snapshots/c731040fcd8d73dceaa04b0a8e6329b345b0f5df",
+  "elapsed_seconds": 5.150643825531006
+}

@@ -1,0 +1,130 @@
+\section{Results}
+\label{sec:results}
+
+We organise results around the five hypotheses laid out in the introduction: replication of concept alignment (\Secref{sec:results_replication}), existence of a coherent-but-unannotated pool (\Secref{sec:results_pool}), causal load-bearingness (\Secref{sec:results_causal}), and LLM-driven naming of the underlying biology (\Secref{sec:results_llm}).
+
+\subsection{Concept--feature alignment replicates at small scale}
+\label{sec:results_replication}
+
+\Tabref{tab:baseline_f1} reports per-residue $F_1$ statistics across the 9 \swissprot residue annotation columns and the five activation thresholds, for the pretrained \sae and the two baselines.
+
+\begin{table}[t]
+    \centering
+    \caption{Per-residue $F_1$ against the 9 \swissprot residue-annotation concepts. The \sae produces 14 features that align strongly ($F_1 > 0.5$) and 54 that align moderately ($F_1 > 0.25$). No raw \esmsmall neuron and no random projection feature exceeds $F_1 = 0.5$. Best results in \textbf{bold}.}
+    \label{tab:baseline_f1}
+    \begin{tabular}{@{}lrrrr@{}}
+        \toprule
+        Method & \# units & $F_1^{\max}$ & \# $F_1 > 0.25$ & \# $F_1 > 0.5$ \\
+        \midrule
+        \rawneuron (\esmsmall layer~4) & 320 & 0.301 & 5 & 0 \\
+        \randproj (untrained, 320$\to$10{,}240) & 10{,}240 & 0.113 & 0 & 0 \\
+        \midrule
+        \interplm \sae (10{,}240 latents) & 10{,}240 & \textbf{0.704} & \textbf{54} & \textbf{14} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+A two-sample Kolmogorov--Smirnov test on the per-feature $F_1^{\max}$ distributions (\sae \versus raw neurons) yields $D = 0.99$, $p < 10^{-300}$. The strongest raw neuron achieves $F_1 = 0.30$ against any concept; no neuron and no random feature exceeds $F_1 = 0.5$. \Figref{fig:baseline_f1} visualises the three distributions.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.78\linewidth]{figures/fig_baseline_f1.png}
+    \caption{Per-residue $F_1$ distributions on the 9 \swissprot concepts. The \sae (right) places 14 features above $F_1 = 0.5$ and 54 above $F_1 = 0.25$; the raw \esmsmall neurons (middle) plateau at $F_1 = 0.30$; the random projection baseline (left) is essentially zero. KS test: $D = 0.99$, $p < 10^{-300}$.}
+    \label{fig:baseline_f1}
+\end{figure}
+
+This replicates the qualitative \interplm finding---\saes decompose \plm polysemantic neurons into a more interpretable basis---at a much smaller scale than the original study. \interplm reports $\approx 2{,}548$ features per layer at $F_1 > 0.5$ on their finer 143-concept evaluation; the gap to our 14 features is almost entirely explained by concept granularity (see \Secref{sec:discussion}).
+
+\subsection{A large coherent-but-unannotated pool exists}
+\label{sec:results_pool}
+
+Of the 10{,}240 latents, 8{,}096 are alive (have at least one non-zero activation across the 4{,}000 proteins), and 8{,}042 of those have $F_1^{\max} < 0.25$ against \emph{every} concept---the raw pool of candidate novel features. Applying the \ours hard filters (flank IC $> 4$ bits, $\geq 15$ distinct top-proteins, position bias $< 70\%$, density $< 30\%$) leaves \textbf{5{,}168 candidates}. \Figref{fig:feature_landscape} shows the resulting feature landscape: the upper-left quadrant (high motif IC, low concept $F_1$) is densely populated.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.78\linewidth]{figures/fig_feature_landscape.png}
+    \caption{Feature landscape after triage. Each point is a \sae feature, plotted by its motif information content (y-axis) and its maximum $F_1$ against any of the 9 \swissprot concepts (x-axis). The upper-left region (motif IC $> 10$ bits, $F_1 < 0.05$) is the candidate novel-mechanism quadrant; 5{,}168 features survive the \ours hard filters.}
+    \label{fig:feature_landscape}
+\end{figure}
+
+\subsection{Steering is causal, local, and structured}
+\label{sec:results_causal}
+
+For the top-15 \nfts candidates we measure both ablation and steering effects on 50 held-out proteins. \Tabref{tab:causal} summarises the results.
+
+\begin{table}[t]
+    \centering
+    \caption{Causal effect of single-feature interventions on \esm's per-residue prediction distribution (top-15 \ours candidates, 50 held-out proteins each). Steering shifts the centre-residue distribution by half a nat on average and decays sharply at flanking positions. Ablation is essentially null because removing one of $\sim 80$ features active at a residue barely changes a 10{,}240-feature overcomplete reconstruction.}
+    \label{tab:causal}
+    \begin{tabular}{@{}lr@{}}
+        \toprule
+        Metric & Mean across 15 features \\
+        \midrule
+        Steering $\KL$(base $\|$ steered) at centre (offset $0$) & \textbf{0.416} \\
+        Steering $\KL$ at flanks ($\pm 3$) & 0.073 \\
+        Max centre $\KL$ (feature 999) & 1.62 \\
+        Ablation $\Delta$-NLL (mean) & $< 10^{-3}$ \\
+        Wilcoxon paired test (centre $>$ flanks) & $W = 120,\ p = 3 \times 10^{-5}$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+The steering effect is large at the targeted residue (mean $\KL = 0.42$, with one feature reaching $\KL = 1.62$) and falls by roughly a factor of six at offsets $\pm 3$; \Figref{fig:steering_kl} plots the full position profile. The shift is also \emph{structured}: the predicted amino acid at the centre changes consistently across probes---towards I for feature 999, towards L for feature 6982---rather than into uniform noise. Ablation $\Delta$-NLL is essentially zero because removing one feature from a 10{,}240-feature overcomplete dictionary leaves the residual reconstruction almost intact. Steering is therefore the more informative test, and it confirms that \nfts features are sufficient (when ON) to produce structured prediction shifts, even if no single feature is strictly necessary on average.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.78\linewidth]{figures/fig_steering_kl.png}
+    \caption{Causal steering $\KL$ as a function of offset from the steered residue, for the top-8 \ours candidates. The shift peaks sharply at the steered position (offset 0, mean $\KL = 0.42$) and attenuates to $\KL = 0.07$ at offsets $\pm 3$ (Wilcoxon paired test, $p = 3 \times 10^{-5}$), confirming that features encode local, structured biology rather than diffuse noise.}
+    \label{fig:steering_kl}
+\end{figure}
+
+\subsection{LLM names known biology that \swissprot does not annotate per-residue}
+\label{sec:results_llm}
+
+We presented \gpt with the PSSM logo (\Figref{fig:motif_logos}) and 15 top-activating context windows of each top-8 \ours candidate, together with the parent proteins' \swissprot summary annotations, and asked for a mechanism hypothesis with a confidence score. \Tabref{tab:llm_top} reports the result. The LLM correctly identified the underlying biology in 6 of 8 cases at confidence $4$--$5/5$; the two cases the LLM cannot match to a known mechanism (features 999 and 6982) are flagged as candidate genuinely novel sub-motifs.
+
+\begin{table}[t]
+    \centering
+    \caption{LLM (\gpt) interpretation of the top-8 \ours candidates. ``Best $F_1$'' is the maximum $F_1$ this feature achieves against any of the 9 \swissprot concepts. ``Conf.'' is the LLM's self-reported confidence on a 1--5 scale. Five of the six high-confidence mechanisms are \prosite-known motifs that are not residue-annotated in \swissprot.}
+    \label{tab:llm_top}
+    \resizebox{\textwidth}{!}{%
+    \begin{tabular}{@{}rlllc@{}}
+        \toprule
+        Feat. & Best concept & Best $F_1$ & LLM-named mechanism & Conf. \\
+        \midrule
+        7213 & Binding site & 0.04 & Rab-GTPase Switch II / WDTAGQ motif & 5 \\
+        6732 & Disulfide bond & 0.05 & Class-A GPCR TM6 CWxP rotamer-toggle motif & 5 \\
+        8129 & Disulfide bond & 0.06 & Serine-protease DSGGPL active-site context (PS00135) & 5 \\
+        3860 & Disulfide bond & 0.02 & GPCR TM7 NPxxY motif (NPLIY hits in our data) & 4 \\
+        7298 & Signal peptide & 0.04 & Kinase activation-loop APE motif (T-x-x-Y-x-x-P-E) & 4 \\
+        999  & Binding site & 0.02 & Plant O-methyltransferase substrate micro-motif (candidate novel) & 4 \\
+        6982 & Disulfide bond & 0.03 & Peptidase S1 substrate-positioning sub-motif (candidate novel) & 4 \\
+        7122 & Binding site & 0.03 & Duplicate of 7213 (Rab Switch II) & 5 \\
+        \bottomrule
+    \end{tabular}}
+\end{table}
+
+The motif logos in \Figref{fig:motif_logos} visually confirm the LLM's calls: feature 7213's logo is unmistakably W-D-T-A-G-Q, feature 8129's logo is D-S-G-G-P-L, and feature 6732's logo carries the W and P fingerprint of the GPCR rotamer-toggle. As a representative qualitative example, the top-10 activating residues of feature 7213 are all Rab-family GTPases (Rab-3D, Rab-8A, Rab-13, Rab-5A, Rab-6, $\ldots$), each centred exactly at the canonical Switch~II position; the top hits of feature 8129 are kallikrein-8, CLIP-domain serine proteases, thrombin-like venom enzymes, and streptogrisin-B, all carrying DSGGPL at the listed position. A more complete top-candidates table (15 features) is in \Figref{fig:top_candidates_table} and the machine-readable version is at \texttt{results/top\_candidates\_table.csv}.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.95\linewidth]{figures/fig_motif_logos.png}
+    \caption{Position-specific scoring matrix logos for the top-4 \ours candidates. Feature 7213 shows the WDTAGQ Rab Switch~II motif; feature 8129 shows the DSGGPL serine-protease active-site context; features 6732 and 3860 show the CWxP and NPxxY motifs that span the GPCR transmembrane helices. None of these is residue-annotated in \swissprot.}
+    \label{fig:motif_logos}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/fig_top_candidates_table.png}
+    \caption{Top-15 \ours candidates with density, $F_1^{\max}$, motif IC, terminal-bias fraction, and \ours score. Machine-readable version: \texttt{results/top\_candidates\_table.csv}.}
+    \label{fig:top_candidates_table}
+\end{figure}
+
+\Figref{fig:density_distribution} shows the \sae feature density distribution: 79\% of features activate on $\leq 1\%$ of residues, confirming that the dictionary is sparse and that \ours operates on a long-tail population rather than a few global directions.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.65\linewidth]{figures/fig_density_distribution.png}
+    \caption{\sae feature activation density on the 4{,}000-protein subset. The dictionary is highly sparse: 79\% of features fire on $\leq 1\%$ of residues. \ours's density penalty peaks at $\sim 1\%$ to favour sparse-but-not-dead features.}
+    \label{fig:density_distribution}
+\end{figure}

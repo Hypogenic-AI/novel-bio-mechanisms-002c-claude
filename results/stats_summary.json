@@ -1,0 +1,45 @@
+{
+  "n_sae": 10240,
+  "n_neurons": 320,
+  "n_random": 10240,
+  "sae_argmax_F1_mean": 0.01947641931474209,
+  "sae_argmax_F1_median": 0.0016030778642743826,
+  "sae_perres_F1_mean": 0.012877967774191021,
+  "sae_perres_F1_above_0_25": 54,
+  "sae_perres_F1_above_0_5": 14,
+  "neuron_F1_mean": 0.039563219994306564,
+  "neuron_F1_max": 0.0854300782084465,
+  "rand_F1_mean": 0.03526189178228378,
+  "rand_F1_max": 0.11290780454874039,
+  "mannwhitney_sae_vs_neuron_argmax": {
+    "U": 715736.0,
+    "p": 1.0
+  },
+  "mannwhitney_sae_vs_random_argmax": {
+    "U": 24194480.0,
+    "p": 1.0
+  },
+  "mannwhitney_sae_perres_vs_neuron_argmax": {
+    "U": 329903.0,
+    "p": 1.0
+  },
+  "wilcoxon_steer_kl0_vs_flanks": {
+    "W": 120.0,
+    "p": 3.0517578125e-05
+  },
+  "steer_kl0_mean": 0.41599268299665226,
+  "steer_kl0_max": 1.6176800113916396,
+  "steer_kl_flanks_mean": 0.07273634756579973,
+  "neuron_perres_F1_max": 0.3005172173957029,
+  "neuron_perres_F1_above_0_25": 5,
+  "neuron_perres_F1_above_0_5": 0,
+  "sae_perres_F1_max": 0.7045766775314495,
+  "mannwhitney_sae_vs_neuron_perres": {
+    "U": 43361.0,
+    "p": 1.0
+  },
+  "ks_sae_vs_neuron_perres": {
+    "D": 0.98642578125,
+    "p": 0.0
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "n_proteins": 4000,
+  "n_residues_total": 1023464,
+  "sae_dict_size": 10240,
+  "activation_dim": 320,
+  "elapsed_seconds": 159.0
+}

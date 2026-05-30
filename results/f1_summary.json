@@ -1,0 +1,17 @@
+{
+  "n_features": 10240,
+  "features_F1_above_0_5": 14,
+  "features_F1_0_25_to_0_5": 40,
+  "features_F1_below_0_25_alive": 8042,
+  "features_dead": 2144,
+  "neuron_features_F1_above_0_5": 0,
+  "random_features_F1_above_0_5": 0,
+  "sae_argmax_features_F1_above_0_5": 0,
+  "neuron_F1_mean": 0.039563219994306564,
+  "rand_F1_mean": 0.03526189178228378,
+  "sae_argmax_F1_mean": 0.01947641931474209,
+  "sae_F1_mean": 0.012877967774191021,
+  "novelty_score_top10_p10": 0.2881191178734403,
+  "novelty_score_max": 0.9614954991798029,
+  "elapsed_seconds": 53.5
+}

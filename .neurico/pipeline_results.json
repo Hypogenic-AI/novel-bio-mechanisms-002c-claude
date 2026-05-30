@@ -1,0 +1,27 @@
+{
+  "success": true,
+  "stages": {
+    "resource_finder": {
+      "success": true,
+      "completion_marker": "/workspaces/novel-bio-mechanisms-002c-claude/.resource_finder_complete",
+      "outputs": {
+        "literature_review": "/workspaces/novel-bio-mechanisms-002c-claude/literature_review.md",
+        "resources_catalog": "/workspaces/novel-bio-mechanisms-002c-claude/resources.md",
+        "papers_dir": "/workspaces/novel-bio-mechanisms-002c-claude/papers",
+        "datasets_dir": "/workspaces/novel-bio-mechanisms-002c-claude/datasets",
+        "code_dir": "/workspaces/novel-bio-mechanisms-002c-claude/code"
+      },
+      "log_file": "/workspaces/novel-bio-mechanisms-002c-claude/logs/resource_finder_claude.log",
+      "transcript_file": "/workspaces/novel-bio-mechanisms-002c-claude/logs/resource_finder_claude_transcript.jsonl",
+      "elapsed_time": 1433.6572134494781
+    },
+    "experiment_runner": {
+      "success": true,
+      "return_code": 0,
+      "elapsed_time": 1941.5048956871033,
+      "log_file": "/workspaces/novel-bio-mechanisms-002c-claude/logs/execution_claude.log",
+      "transcript_file": "/workspaces/novel-bio-mechanisms-002c-claude/logs/execution_claude_transcript.jsonl"
+    }
+  },
+  "work_dir": "/workspaces/novel-bio-mechanisms-002c-claude"
+}

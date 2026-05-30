@@ -1,0 +1,36 @@
+\section{Methodology}
+\label{sec:methodology}
+
+\subsection{Models, data, and tooling}
+\label{sec:methods_data}
+
+We use the pretrained \esmsmall masked-language model (\texttt{facebook/esm2\_t6\_8M\_UR50D}, 6 transformer layers, residual width 320) and the pretrained \interplm \sae for layer~4 (10{,}240 latents, ReLU activation with L1 sparsity, downloaded from \texttt{Elana/InterPLM-esm2-8m}). All experiments are run on a 4{,}000-protein subset of reviewed \swissprot (lengths 50--400 amino acids), totalling 1{,}023{,}464 residues. As concept set we use the 9 residue-level annotation columns that \swissprot ships natively: active site, binding site, disulfide bond, glycosylation, lipidation, modified residue, signal peptide, transit peptide, and zinc finger. The pipeline is implemented in Python 3.12 with PyTorch~2.12 and HuggingFace Transformers~5.9 and runs end-to-end in approximately five minutes on a single NVIDIA RTX A6000.
+
+\subsection{Pipeline overview}
+\label{sec:methods_pipeline}
+
+The pipeline has five stages.
+
+\para{Stage 1: Activation extraction.} For each protein we tokenise the sequence, run \esmsmall forward to capture the layer-4 residual stream $\vh \in \R^{L \times 320}$, and pass each residue through the \sae encoder $\vf = \mathrm{ReLU}(\mW_{\mathrm{enc}}\vh + \vb_{\mathrm{enc}}) \in \R^{10240}$. We store per-feature density, max activation, per-protein argmax position, and the full sparse $(residue, feature)$ activations. As baselines we extract (i) the raw 320 \esmsmall layer-4 neurons and (ii) a random $320 \to 10{,}240$ \textsc{ReLU} projection with the same dictionary size as the \sae; this controls for the possibility that the \sae's F1 advantage is just an effect of the higher-dimensional code.
+
+\para{Stage 2: Concept $F_1$ evaluation.} For every (feature, concept) pair and every threshold $\tau \in \{0.0, 0.15, 0.5, 0.6, 0.8\}$ of the feature's global max activation, we compute per-residue $F_1$ on the 9 concept categories. We keep the maximum $F_1$ across thresholds. Raw neurons and the random projection are evaluated identically.
+
+\para{Stage 3: Motif coherence.} For each feature we collect the 30 residues with the highest activations (each on a different protein), extract a 7-residue window $[-3, \ldots, +3]$ around them, build a 20-letter position-specific scoring matrix, and compute per-position information content $\mathrm{IC}_p = \log_2 20 - H_p$ in bits. The total motif IC is the sum over the seven positions (bounded above by $7 \log_2 20 \approx 30.3$ bits); the flank IC excludes the centre position.
+
+\para{Stage 4: Candidate triage with \nfts.} We define the Novel-Feature Triage Score as the product of five terms:
+\begin{equation}
+    \nfts = (1 - F_1^{\max}) \cdot \mathrm{flank\_dominance} \cdot \mathrm{terminal\_penalty} \cdot \mathrm{density\_penalty} \cdot \mathrm{diversity\_bonus}.
+    \label{eq:nfts}
+\end{equation}
+$(1-F_1^{\max})$ is the \emph{annotation gap}; $\mathrm{flank\_dominance}$ rewards features whose information content is distributed across flanks rather than concentrated at a single central residue; $\mathrm{terminal\_penalty}$ discounts features whose top-$K$ residues cluster near the N- or C-terminus (already well-understood signal/transit peptides); $\mathrm{density\_penalty}$ peaks at 1\% activation density (sparse but not dead); and $\mathrm{diversity\_bonus}$ rewards features whose top-30 residues come from 30 distinct proteins. Hard filters discard features with density outside $(0, 30\%)$, flank IC $\leq 4$ bits, fewer than 15 distinct proteins in the top-$K$, $F_1^{\max} \geq 0.25$, or position bias $\geq 70\%$ near a terminus.
+
+\para{Stage 5: Causal validation.} For the top-15 candidates we run two complementary tests on 50 held-out proteins.
+\emph{Ablation:} we subtract the feature's reconstruction from the residual stream, $\vh' = \vh - f_{\mathrm{act}} \cdot \mW_{\mathrm{dec}}[:, f]$, and measure the change in masked-language NLL.
+\emph{Steering:} we clamp the feature ON at $3\times$ its mean top-30 activation at a single residue and measure the symmetric $\KL(\mathrm{base} \| \mathrm{steered})$ between the base and steered \mlm output distributions at offsets $\{-3, -2, -1, 0, +1, +2, +3\}$ around the steered residue.
+
+\para{Stage 6: LLM hypothesis naming.} For the top candidates we present \gpt with the feature's PSSM logo, its 15 top-activating context windows (11 residues each, with the activating residue centred), and the \swissprot annotations of the parent proteins. The model is asked to emit a JSON object containing a one-sentence \emph{hypothesis}, a \emph{falsifiable prediction}, two \emph{alternative interpretations}, a \emph{confidence} score in $\{1, \ldots, 5\}$, and a \emph{novelty assessment}. The full prompt, model outputs, and token-usage statistics are saved to \texttt{results/llm\_hypotheses.json}.
+
+\subsection{Reproducibility}
+\label{sec:methods_repro}
+
+All seeds are fixed at 42 across numpy, torch, and CUDA. The exact \esm, \sae, and LLM versions are pinned in \texttt{results/model\_paths.json} and \texttt{results/llm\_hypotheses.json}. Total OpenAI cost was 24{,}000 prompt tokens plus 3{,}300 completion tokens for 8 candidates ($\approx \$0.06$). Every intermediate artefact (sparse activations, $F_1$ matrices, motif logos, steering effects, LLM outputs) is checkpointed under \texttt{results/} so that any stage can be re-run independently.

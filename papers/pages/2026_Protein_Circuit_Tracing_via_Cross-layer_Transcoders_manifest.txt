@@ -1,0 +1,11 @@
+PDF: papers/2026_Protein_Circuit_Tracing_via_Cross-layer_Transcoders.pdf
+Total pages: 32
+Pages per chunk: 6
+
+Chunks:
+  2026_Protein_Circuit_Tracing_via_Cross-layer_Transcoders_chunk_001.pdf: pages 1-6
+  2026_Protein_Circuit_Tracing_via_Cross-layer_Transcoders_chunk_002.pdf: pages 7-12
+  2026_Protein_Circuit_Tracing_via_Cross-layer_Transcoders_chunk_003.pdf: pages 13-18
+  2026_Protein_Circuit_Tracing_via_Cross-layer_Transcoders_chunk_004.pdf: pages 19-24
+  2026_Protein_Circuit_Tracing_via_Cross-layer_Transcoders_chunk_005.pdf: pages 25-30
+  2026_Protein_Circuit_Tracing_via_Cross-layer_Transcoders_chunk_006.pdf: pages 31-32

@@ -1,0 +1,9 @@
+PDF: papers/2025_Adams_MechInterp_to_MechBio.pdf
+Total pages: 17
+Pages per chunk: 5
+
+Chunks:
+  2025_Adams_MechInterp_to_MechBio_chunk_001.pdf: pages 1-5
+  2025_Adams_MechInterp_to_MechBio_chunk_002.pdf: pages 6-10
+  2025_Adams_MechInterp_to_MechBio_chunk_003.pdf: pages 11-15
+  2025_Adams_MechInterp_to_MechBio_chunk_004.pdf: pages 16-17
